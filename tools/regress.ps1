@@ -9,7 +9,7 @@
 param(
   [switch]$SkipShell,
   [switch]$Offline,
-  [ValidateSet('all', 'syntax', 'shell', 'sweep', 'cache', 'vindex', 'auth', 'raster', 'ramp', 'pyramid', 'compare', 'api', 'ui')]
+  [ValidateSet('all', 'syntax', 'shell', 'sweep', 'cache', 'vindex', 'auth', 'raster', 'ramp', 'multidim', 'pyramid', 'compare', 'api', 'ui')]
   [string]$Only = 'all'
 )
 $ErrorActionPreference = 'Stop'
@@ -198,6 +198,13 @@ if ((Want 'ramp') -and (-not $Offline)) {
   Section '色带挑选与指定'
   & $py (Join-Path $root 'tests/ramp_test.py')
   Record '色带挑选' ($LASTEXITCODE -eq 0) '见上方逐条结果'
+}
+
+# ---------- 4bb3. 多维栅格（NetCDF / HDF5 / HDF4） ----------
+if ((Want 'multidim') -and (-not $Offline)) {
+  Section '多维栅格'
+  & $py (Join-Path $root 'tests/multidim_test.py')
+  Record '多维栅格' ($LASTEXITCODE -eq 0) '见上方逐条结果'
 }
 
 # ---------- 4bc. 金字塔副本 ----------

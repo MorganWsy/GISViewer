@@ -322,6 +322,17 @@ function needsDeferredMap(data) {
 }
 
 async function inspectPath(path) {
+  if (MD_EXT.test(String(path))) {
+    const md = await mdSlice(String(path));
+    if (md) {
+      pendingMd = md;
+      return inspectPlain(md.tif);
+    }
+  }
+  return inspectPlain(path);
+}
+
+async function inspectPlain(path) {
   const prev = current;
   const hadLayer = !!(prev && prev.data && prev.data.ok);
   prepareOpen(path);
@@ -332,12 +343,21 @@ async function inspectPath(path) {
     openFailed(err);
     return;
   }
+  if (pendingMd && data.ok) {
+    data.md = pendingMd;
+    /* 图上读的是缓存里的 GeoTIFF，右栏与最近打开要显示用户点的那个原文件 */
+    data.read_path = path;
+    data.file.path = pendingMd.origin;
+    data.file.name = pendingMd.origin_name || String(pendingMd.origin).split(/[\/]/).pop();
+    if (pendingMd.origin_size) data.file.size_bytes = pendingMd.origin_size;
+    pendingMd = null;
+  }
   dropStaleRecent(path, data);
   if (!data.ok && hadLayer) {
     rollbackOpen(prev, data);
     return;
   }
-  current = { path, data };
+  current = { path: (data.md && data.md.origin) || path, data };
   /* 地图换了数据，格式互转的输入文件跟着换（用户没手填过才跟） */
   syncConvSource();
   const staged = stageVeil(data);
@@ -355,6 +375,77 @@ async function inspectPath(path) {
   } finally {
     endOpen(staged);
   }
+}
+
+/* ---------- 多维栅格（NetCDF / HDF5 / HDF4） ---------- */
+
+/* 这些容器里的数据不是一个"波段"，而是一组变量，每个变量还常有时间维。
+   打开时先问服务端有哪些变量，把第一个变量的一帧切成缓存里的普通 GeoTIFF，
+   后面渲染、缩放、取值全走既有那条路，用户的原文件不动。 */
+const MD_EXT = /\.(nc|nc4|cdf|nc3|h5|hdf5|he5|hdf|h4)$/i;
+const MD_STORE = 'tulan.md.v1';
+let pendingMd = null;
+
+function mdStore() {
+  try {
+    return JSON.parse(localStorage.getItem(MD_STORE) || '{}') || {};
+  } catch {
+    return {};
+  }
+}
+
+function mdChoice(path) {
+  const got = mdStore()[path];
+  return got && typeof got === 'object' ? got : null;
+}
+
+function rememberMd(path, name, time) {
+  const all = mdStore();
+  all[path] = { var: name, time: time };
+  const keys = Object.keys(all);
+  if (keys.length > 200) delete all[keys[0]];
+  try {
+    localStorage.setItem(MD_STORE, JSON.stringify(all));
+  } catch {
+    /* 存不下就算了，下次回到第一个变量 */
+  }
+}
+
+async function mdAsk(url) {
+  try {
+    const res = await fetch(url);
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+/* 问变量表，并按上次的选择切一帧出来 */
+async function mdSlice(path) {
+  const head = await mdAsk('/api/multidim?path=' + encodeURIComponent(path));
+  if (!head || !head.ok || !(head.variables || []).length) return null;
+  const saved = mdChoice(path);
+  const names = head.variables.map((v) => v.name);
+  const name = saved && names.includes(saved.var) ? saved.var : names[0];
+  const time = saved && Number.isInteger(saved.time) ? saved.time : 0;
+  const body = await mdAsk('/api/multidim?path=' + encodeURIComponent(path)
+    + '&var=' + encodeURIComponent(name) + '&time=' + time);
+  if (!body || !body.ok) return null;
+  return Object.assign({ origin: path }, body);
+}
+
+/* 换变量或换时间：重新切一张，再用同一个打开流程（视图会重新框到数据范围） */
+async function openMultiDim(origin, name, time) {
+  const body = await mdAsk('/api/multidim?path=' + encodeURIComponent(origin)
+    + '&var=' + encodeURIComponent(name) + '&time=' + time);
+  if (!body || !body.ok) {
+    showErrToast('这个变量读不出来', (body && body.error && body.error.detail) || '',
+      (body && body.error && body.error.hint) || '');
+    return;
+  }
+  rememberMd(origin, name, time);
+  pendingMd = Object.assign({ origin }, body);
+  await inspectPlain(body.tif);
 }
 
 /* ---------- 外部改动监测 ---------- */

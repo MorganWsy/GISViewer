@@ -36,6 +36,8 @@ MAX_BYTES = 256 * 1024 * 1024   # 磁盘缓存总容量上限（不含 vindex/py
 # 金字塔副本单独一份预算：建一次要几秒到几十秒，按“最旧”删掉很浪费，
 # 只在总量超过这条线时从最久没用的开始删
 PYRAMID_BYTES = 2 * 1024 * 1024 * 1024
+# 多维文件切出来的临时 GeoTIFF：一张几十 MB，几百张就过 G，单独算
+MULTIDIM_BYTES = 1024 * 1024 * 1024
 # 视野贴图也留一份到磁盘：重启软件后回到同一个视野（窗口大小没变、框也没变）
 # 就不用重算，直接读回上一张。单独一份预算，避免拖来拖去把普通缓存挤掉
 VIEW_BYTES = 128 * 1024 * 1024
@@ -53,7 +55,8 @@ SCAN_FILES = 500                # 目录指纹最多数这么多文件，再大�
 SCHEMA = 2
 # 缓存根下只认这几种子目录。clear()/切换目录时按白名单删，绝不整个 rmtree——
 # 用户可能把缓存位置指到一个已经有资料的文件夹，根目录本身不是我们的。
-KINDS = ("inspect", "hist", "gtypes", "vec", "thumb", "view", "vindex", "tiles", "pyramid")
+KINDS = ("inspect", "hist", "gtypes", "vec", "thumb", "view", "vindex", "tiles",
+         "pyramid", "multidim")
 
 _lock = threading.Lock()
 _mem = OrderedDict()            # (kind, key) -> 值；只放 JSON 结果，PNG 不进内存
@@ -391,6 +394,8 @@ def prune(max_bytes=MAX_BYTES):
     index_bytes = 0
     pyramid_entries = []
     pyramid_bytes = 0
+    multidim_entries = []
+    multidim_bytes = 0
     view_entries = []
     view_bytes = 0
     vec_entries = []
@@ -416,6 +421,10 @@ def prune(max_bytes=MAX_BYTES):
                 vec_entries.append((st.st_mtime, st.st_size, path))
                 vec_bytes += st.st_size
                 continue
+            if rel.parts and rel.parts[0] == "multidim":
+                multidim_entries.append((st.st_mtime, st.st_size, path))
+                multidim_bytes += st.st_size
+                continue
             if rel.parts and rel.parts[0] == "pyramid":
                 # 金字塔副本按自己的预算单独收（见 PYRAMID_BYTES），
                 # 和索引一样不能按“最旧”删：刚用过才读过，mtime 只反映启动时的触碰
@@ -424,6 +433,15 @@ def prune(max_bytes=MAX_BYTES):
                 continue
             entries.append((st.st_mtime, st.st_size, path))
             total += st.st_size
+        except OSError:
+            continue
+    multidim_entries.sort(key=lambda item: item[0])
+    for _mtime, size, path in multidim_entries:
+        if multidim_bytes <= MULTIDIM_BYTES:
+            break
+        try:
+            path.unlink()
+            multidim_bytes -= size
         except OSError:
             continue
     pyramid_entries.sort(key=lambda item: item[0])

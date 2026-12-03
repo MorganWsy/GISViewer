@@ -1157,6 +1157,16 @@ function railRaster(rail, d) {
     return;
   }
 
+  if (d.md) {
+    rail.sec(t('rail.md'));
+    rail.row(t('rail.mdContainer'), d.md.label || '');
+    rail.row(t('rail.mdVar'), d.md.var || '');
+    if ((d.md.time_count || 1) > 1) {
+      const when = ((d.md.times || [])[d.md.time] || {}).label || t('md.frame', (d.md.time || 0) + 1);
+      rail.row(t('rail.mdTime'), when);
+    }
+  }
+
   rail.sec('空间');
   rail.many([
     ['行列号', '行 ' + num(d.rows) + ' · 列 ' + num(d.cols)],
@@ -1888,7 +1898,7 @@ async function setupRaster(d) {
   if (!path) { resetRasterView(); return; }
   const pick = pickRamp(path, d);
   raster = { path, count: total, cache: {}, band: null, style: null,
-    ramp: pick.ramp, rampAuto: pick.auto };
+    ramp: pick.ramp, rampAuto: pick.auto, md: d.md || null };
   const choice = (total >= 3 && config.raster_default !== 'single') ? 'rgb' : 1;
   raster.band = choice;
   buildBandSelector();
@@ -1915,11 +1925,59 @@ function bandLabel(v) {
 function buildBandSelector() {
   const sel = $('legendBand');
   sel.textContent = '';
+  /* 多维文件里"波段"其实是变量：下拉列变量名，旁边再给一个时间 */
+  if (raster.md) {
+    (raster.md.variables || []).forEach((v) => {
+      sel.appendChild(new Option(v.long_name || v.name, v.name));
+    });
+    sel.value = raster.md.var;
+    sel.onchange = () => mdPick(sel.value, raster.md.time);
+    if (window.syncSelect) window.syncSelect(sel);
+    buildTimeSelector();
+    return;
+  }
+  const tbox = timeCombo($('legendTime'));
+  if (tbox) tbox.hidden = true;
   if (raster.count >= 3) sel.appendChild(new Option('三波段合成', 'rgb'));
   for (let i = 1; i <= raster.count; i++) sel.appendChild(new Option(bandLabel(i), String(i)));
   sel.value = String(raster.band);
   sel.onchange = () => selectBand(sel.value === 'rgb' ? 'rgb' : Number(sel.value));
   if (window.syncSelect) window.syncSelect(sel);
+}
+
+/* 时间维：多维文件常有几十上百帧，下拉里写日期，取不到日期就写第几帧 */
+function timeCombo(sel) {
+  return (sel && sel.__combo && sel.__combo.wrap) || (sel && sel.parentNode) || null;
+}
+
+function buildTimeSelector() {
+  const sel = $('legendTime');
+  const frames = (raster.md && raster.md.time_count) || 1;
+  sel.textContent = '';
+  if (frames > 1) {
+    const times = (raster.md && raster.md.times) || [];
+    for (let i = 0; i < frames; i += 1) {
+      const lab = (times[i] && times[i].label) || t('md.frame', i + 1);
+      sel.appendChild(new Option(lab, String(i)));
+    }
+    sel.value = String((raster.md && raster.md.time) || 0);
+    sel.onchange = () => mdPick(raster.md.var, Number(sel.value));
+  }
+  if (window.syncSelect) window.syncSelect(sel);
+  const box = timeCombo(sel);
+  if (box) box.hidden = frames <= 1;
+}
+
+/* 换变量或换帧：重新切一张 GeoTIFF，走同一个打开流程 */
+async function mdPick(name, time) {
+  if (!raster || !raster.md) return;
+  const origin = raster.md.origin;
+  loadTip(true, t('md.switching', (raster.md.label || '')));
+  try {
+    await openMultiDim(origin, name, time);
+  } finally {
+    loadTip(false);
+  }
 }
 
 async function selectBand(choice, force) {

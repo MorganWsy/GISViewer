@@ -1011,6 +1011,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._tileset(query)
         if route == "/api/identify":
             return self._identify(query)
+        if route == "/api/multidim":
+            return self._multidim(query)
         if route == "/api/geomtypes":
             return self._geomtypes(query)
         if route == "/api/compare/keys":
@@ -1585,6 +1587,38 @@ class Handler(BaseHTTPRequestHandler):
                     "title": "这个位置没有读到像元",
                     "hint": "点击处可能落在数据范围外，或者这张图没有地理参考。"}})
             return self._send(200, {"ok": True, "kind": "raster", "identify": got})
+        except Exception as exc:  # noqa: BLE001
+            return self._send(200, engine.error_block(exc, path))
+
+    def _multidim(self, query):
+        """多维文件（NetCDF / HDF5 / HDF4）的两个用途：先问有哪些变量，再切一张出来。
+
+        不带 var 时只描述，几十毫秒；带 var 时把一个变量的一帧写成缓存里的
+        GeoTIFF，返回它的路径，前端拿它当普通栅格打开，渲染、缩放、取值全部复用。
+        """
+        from . import multidim
+
+        path = (query.get("path") or [""])[0].strip()
+        if not _readable(path):
+            return self._send(404, {"ok": False, "error": {
+                "title": "找不到这个文件", "detail": path}})
+        var = (query.get("var") or [""])[0].strip()
+        time_index = _as_int((query.get("time") or ["0"])[0], 0)
+        try:
+            if not var:
+                info = multidim.describe(path)
+                if not info:
+                    return self._send(200, {"ok": False, "error": {
+                        "title": "这不是多维栅格",
+                        "detail": path,
+                        "hint": "目前支持 NetCDF、HDF5、HDF4 三种容器。"}})
+                return self._send(200, {"ok": True, "describe": info,
+                                        "container": info["container"],
+                                        "label": info["label"],
+                                        "variables": info["variables"],
+                                        "times": info["times"]})
+            got = multidim.slice_to_tif(path, var, time_index)
+            return self._send(200, {"ok": True, **got})
         except Exception as exc:  # noqa: BLE001
             return self._send(200, engine.error_block(exc, path))
 
