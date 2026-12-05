@@ -5,6 +5,7 @@
 不重写的话所有 EPSG 定义都查不到。
 """
 
+import contextlib
 import ctypes
 import os
 import sys
@@ -39,20 +40,19 @@ def configure():
     plugins = _first_dir(lib / "lib" / "gdalplugins", prefix / "lib" / "gdalplugins")
 
     if bindir and os.name == "nt":
-        try:
+        with contextlib.suppress(OSError):
             os.add_dll_directory(str(bindir))
-        except OSError:
-            pass
         os.environ["PATH"] = str(bindir) + os.pathsep + os.environ.get("PATH", "")
         # 先把本环境的 gdal.dll 装进进程。机器上别处装了 GDAL 时（ArcGIS、QGIS、
         # 别的 conda 环境），_gdal.pyd 可能抢到另一套同名库，报"找不到指定的程序"。
-        for name in ("gdal.dll", "proj.dll", "hdf5.dll"):
+        # 只预装 GDAL 与 PROJ。hdf5.dll 不能在这里装：这套运行时里它属于 GDAL，
+        # 而读 .h5 用的是 h5py 自带的同名库，先装了 GDAL 那份，h5py 的扩展就会
+        # 绑到缺符号的库上，报 "DLL load failed while importing _errors"。
+        for name in ("gdal.dll", "proj.dll"):
             dll = bindir / name
             if dll.is_file():
-                try:
+                with contextlib.suppress(OSError):
                     ctypes.WinDLL(str(dll))
-                except OSError:
-                    pass
 
     if proj:
         os.environ["PROJ_DATA"] = str(proj)

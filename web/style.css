@@ -2952,7 +2952,12 @@ table.attr-table td b { color: var(--accent); font-weight: 700; }
    这里要先让人看清数据有多大、副本是什么、选哪种采样 */
 .pyr-card {
   width: 520px;
-  max-width: calc(100vw - 40px);
+  /* 小窗口下不能超出视口：宽度留一圈外沿，高度以视口为准，卡片自己滚动。
+     以前只有 max-width，窗口一矮，居中摆放的卡片上下两头都被切掉 */
+  max-width: calc(100vw - 36px);
+  max-height: calc(100vh - 36px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 16px 18px 14px;
   gap: 0;
 }
@@ -2978,7 +2983,8 @@ table.attr-table td b { color: var(--accent); font-weight: 700; }
 /* 采样方法：四张等宽卡片，选中项用主色描边；连续/分类各给一种标签色 */
 .pyr-methods { margin-top: 14px; }
 .pyr-label { font-size: 12.5px; color: var(--text-dim); }
-.pyr-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 7px; }
+/* 卡片按可用宽度折行：窄窗口两列会挤成豆腐块，宁可一列 */
+.pyr-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(168px, 1fr)); gap: 8px; margin-top: 7px; }
 .pyr-m {
   position: relative; display: block; padding: 9px 11px 10px;
   border: 1px solid var(--line); border-radius: 7px; cursor: pointer;
@@ -2989,7 +2995,7 @@ table.attr-table td b { color: var(--accent); font-weight: 700; }
 .pyr-m input { position: absolute; width: 1px; height: 1px; margin: 0; opacity: 0; }
 .pyr-m input:focus-visible + .pyr-m-body { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
 .pyr-m-body { display: block; min-width: 0; }
-.pyr-m-top { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.pyr-m-top { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; min-width: 0; }
 .pyr-m-top b { flex: none; font-size: 13px; font-weight: 600; color: var(--text); }
 .pyr-tag {
   flex: none; padding: 1px 6px; font-style: normal; font-size: 10.5px; line-height: 1.5;
@@ -3008,7 +3014,9 @@ table.attr-table td b { color: var(--accent); font-weight: 700; }
 .pyr-hint-k { font-weight: 600; color: var(--text); }
 .pyr-note { margin: 9px 0 0; font-size: 11.5px; line-height: 1.5; color: var(--text-dim); opacity: 0.9; }
 .pyr-remember {
-  display: flex; align-items: center; gap: 6px; margin-top: 10px;
+  /* 小窗口里卡片内部滚动时，这行跟着按钮一起停在底部 */
+  position: sticky; bottom: 44px; background: var(--panel);
+  display: flex; align-items: center; gap: 6px; margin-top: 10px; padding: 4px 0;
   font-size: 12.5px; line-height: 1.2; color: var(--text-dim); cursor: pointer;
 }
 .pyr-remember input {
@@ -3024,7 +3032,8 @@ table.attr-table td b { color: var(--accent); font-weight: 700; }
 }
 .pyr-remember input:checked { background: var(--accent); border-color: var(--accent); }
 .pyr-remember input:checked::after { opacity: 1; transform: rotate(45deg) scale(1); }
-.pyr-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+/* 小窗口下卡片内部滚动，按钮留在底部，避免滑到底才能确认 */
+.pyr-actions { position: sticky; bottom: 0; display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; padding: 8px 0 2px; background: var(--panel); }
 .pyr-actions .btn { min-width: 84px; padding: 5px 14px; font-size: 12.5px; }
 
 /* 底栏按钮里的转圈：和文字同高，颜色跟着按钮走 */

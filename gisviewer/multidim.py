@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import math
+import re
 from pathlib import Path
 from typing import Any, cast
 
@@ -16,7 +17,7 @@ from . import cache
 
 # 大文件先降采样：屏幕上先看得见，再谈精度。4096 够放到街道级
 MAX_SIDE = 4096
-FILL_NAMES = ("_FillValue", "missing_value", "fill_value")
+FILL_NAMES = ("_FillValue", "missing_value", "fill_value", "nodata", "no_data_value", "NoData")
 LON_NAMES = ("lon", "longitude", "x", "XLONG", "nav_lon")
 LAT_NAMES = ("lat", "latitude", "y", "XLAT", "nav_lat")
 
@@ -31,6 +32,41 @@ HDF4_MAGIC = b"\x0e\x03\x13\x01"
 
 class MultiDimError(Exception):
     """这个文件读不了，或者这个变量切不出来。"""
+
+
+
+def _native_path(path):
+    """netCDF4 与 pyhdf 底下是 C 库，Windows 上接不了中文路径。
+
+    先试 8.3 短名（同一卷上取，不复制文件）；取不到就把文件复制到缓存目录，
+    用纯英文名打开。h5py 走 Python 的文件接口，不受影响，不用进来。
+    """
+    text = str(path)
+    if text.isascii():
+        return text
+    try:
+        import ctypes
+
+        buf = ctypes.create_unicode_buffer(600)
+        size = ctypes.windll.kernel32.GetShortPathNameW(text, buf, 600)
+        # 卷上没给某些目录生成短名时，取回来的字符串里还带着中文，不能直接用
+        if size and buf.value and buf.value.isascii():
+            return buf.value
+    except Exception:  # noqa: BLE001, S110 - 取不到短名就往下走复制那条路
+        pass
+    import os
+    import shutil
+
+    key = cache.key("inspect", text, "asciiname")
+    copied = cache.blob_path("inspect", key, Path(text).suffix.lower() or ".bin")
+    if copied is None:
+        return text
+    if not copied.exists() or copied.stat().st_size == 0:
+        try:
+            os.link(text, copied)          # 同一卷上建硬链接，不占额外空间
+        except OSError:
+            shutil.copyfile(text, copied)  # 跨卷时只能复制
+    return str(copied)
 
 
 def _suffix(path):
@@ -157,7 +193,7 @@ def _describe_netcdf(path):
     from netCDF4 import Dataset
 
     out = {"container": "netcdf", "variables": [], "times": [], "time_var": None}
-    with Dataset(path) as ds:
+    with Dataset(_native_path(path)) as ds:
         names = list(ds.variables)
         for name in names:
             var = ds.variables[name]
@@ -217,7 +253,7 @@ def _describe_hdf4(path):
     from pyhdf.SD import SD, SDC
 
     out = {"container": "hdf4", "variables": [], "times": [], "time_var": None}
-    sd = SD(str(path), SDC.READ)
+    sd = SD(_native_path(path), SDC.READ)
     try:
         for name in sd.datasets():
             ds = sd.select(name)
@@ -368,7 +404,7 @@ def _read_slice(path, container, entry, time_index):
     if container == "netcdf":
         from netCDF4 import Dataset
 
-        with Dataset(path) as ds:
+        with Dataset(_native_path(path)) as ds:
             var = ds[name]
             attrs = _attrs_of(var)
             if entry["time_dim"]:
@@ -381,12 +417,14 @@ def _read_slice(path, container, entry, time_index):
 
         with h5py.File(path, "r") as fp:
             node = cast(Any, fp[name])
-            attrs = _attrs_of(node)
+            # 有的产品把 nodata 与 scale_factor 放在文件根上（比如这套 1km 土壤温度），
+            # 变量自己不带属性，只读变量就会漏掉换算
+            attrs = {**_attrs_of(fp), **_attrs_of(node)}
             data = node[time_index] if entry["time_dim"] else node[()]
             return data, attrs
     from pyhdf.SD import SD, SDC
 
-    sd = SD(str(path), SDC.READ)
+    sd = SD(_native_path(path), SDC.READ)
     try:
         ds = cast(Any, sd.select(name))
         try:
@@ -413,7 +451,12 @@ def _clean(data, attrs):
     arr = np.ma.filled(arr, np.nan) if np.ma.isMaskedArray(arr) else arr.astype("float32", copy=False)
     fill = _fill_of(attrs)
     if fill is not None and math.isfinite(fill):
-        arr = np.where(arr == fill, np.nan, arr)
+        # 填充值用近似比较：源数据可能是 int16，读上来再乘 scale 会带上浮点误差
+        near = np.isclose(arr, fill, rtol=0.0, atol=max(1e-6, abs(fill) * 1e-7))
+        arr = np.where(near, np.nan, arr)
+    nodata = _num(attrs.get("nodata"))
+    if nodata is not None and math.isfinite(nodata) and nodata != fill:
+        arr = np.where(np.isclose(arr, nodata, rtol=0.0, atol=max(1e-6, abs(nodata) * 1e-7)), np.nan, arr)
     scale = _num(attrs.get("scale_factor"))
     offset = _num(attrs.get("add_offset"))
     if scale not in (None, 0) or offset:
@@ -421,7 +464,7 @@ def _clean(data, attrs):
     return arr.astype("float32", copy=False)
 
 
-def _write_tif(path, array, transform, epsg):
+def _write_tif(path, array, transform, epsg=None, wkt=None):
     from osgeo import gdal, osr
 
     driver = gdal.GetDriverByName("GTiff")
@@ -429,16 +472,305 @@ def _write_tif(path, array, transform, epsg):
     out = driver.Create(path, width, height, 1, gdal.GDT_Float32,
                         options=["TILED=YES", "COMPRESS=DEFLATE", "BIGTIFF=IF_SAFER"])
     out.SetGeoTransform([float(v) for v in transform])
-    srs = osr.SpatialReference()
-    srs.ImportFromEPSG(_int(epsg))
-    srs.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
-    out.SetProjection(srs.ExportToWkt())
+    if wkt:
+        out.SetProjection(wkt)
+    else:
+        srs = osr.SpatialReference()
+        srs.ImportFromEPSG(_int(epsg))
+        srs.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+        out.SetProjection(srs.ExportToWkt())
     band = out.GetRasterBand(1)
     band.SetNoDataValue(float("nan"))
     band.WriteArray(array)
     band.FlushCache()
     out.FlushCache()
     out = None
+
+
+
+def _struct_pair(raw, key):
+    """取 StructMetadata 里 (x,y) 这样的成对数值。"""
+    hit = re.search(key + r"=\(\s*([-0-9.eE+]+)\s*,\s*([-0-9.eE+]+)\s*\)", raw)
+    # 正则已经限定成数字与指数符号，这里不会拿到别的字符
+    return (float(hit.group(1)), float(hit.group(2))) if hit else None  # pi-lens-ignore: unchecked-numeric-parse-python
+
+
+def _struct_num(raw, key):
+    """取 StructMetadata 里的单个数值。"""
+    hit = re.search(key + r"=([-0-9.eE+]+)", raw)
+    return float(hit.group(1)) if hit else None  # pi-lens-ignore: unchecked-numeric-parse-python
+
+
+def _hdf4_geo(path):
+    """HDF4（HDF-EOS）的网格参数在全局属性 StructMetadata.0 里。
+
+    MODIS 系列用它描述正弦投影的角点与像元大小；这里只认正弦与地理两种，
+    其它投影宁可退回"临时坐标"，也不猜一个错的位置。
+    """
+    try:
+        from pyhdf.SD import SD, SDC
+
+        sd = SD(_native_path(path), SDC.READ)
+        try:
+            raw = sd.attributes().get("StructMetadata.0")
+        finally:
+            sd.end()
+    except Exception:  # noqa: BLE001 - 读不到结构就退回临时坐标
+        return None
+    if not isinstance(raw, str) or "UpperLeftPointMtrs" not in raw:
+        return None
+
+    ul = _struct_pair(raw, "UpperLeftPointMtrs")
+    lr = _struct_pair(raw, "LowerRightMtrs")
+    xdim = _struct_num(raw, "XDim")
+    ydim = _struct_num(raw, "YDim")
+    if ul is None or lr is None or not xdim or not ydim:
+        return None
+    px = (lr[0] - ul[0]) / xdim
+    py = (ul[1] - lr[1]) / ydim
+    if not (math.isfinite(px) and math.isfinite(py)) or px <= 0 or py <= 0:
+        return None
+
+    kind = re.search(r"Projection=(\w+)", raw)
+    name = kind.group(1) if kind else ""
+    params = re.search(r"ProjParams=\(([^)]*)\)", raw)
+    radius = 6371007.181
+    if params:
+        got = _num(params.group(1).split(",")[0].strip())
+        if got and got > 6e6:
+            radius = got
+
+    from osgeo import osr
+
+    srs = osr.SpatialReference()
+    if name == "GCTP_GEO":
+        srs.ImportFromEPSG(4326)
+        note = "按文件里的地理坐标摆放"
+    elif name == "GCTP_SNSOID":
+        srs.ImportFromProj4(
+            f"+proj=sinu +lon_0=0 +x_0=0 +y_0=0 +R={radius:.6f} +units=m +no_defs",
+        )
+        note = "按文件里的正弦投影摆放"
+    else:
+        return None
+    srs.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+    return {"transform": (ul[0], px, 0.0, ul[1], 0.0, -py), "wkt": srs.ExportToWkt(),
+            "epsg": None, "kind": "projected", "note": note}
+
+
+def _latlon_candidates(path):
+    """配套的经纬度文件通常叫 lon_lat.h5，可能在同目录、上一级或套一层 meta。"""
+    base = Path(str(path))
+    out = []
+    folder = base.parent
+    for _ in range(4):
+        for cand in (folder / "lon_lat.h5", folder / "meta" / "lon_lat.h5"):
+            if cand.exists() and cand not in out:
+                out.append(cand)
+        if folder.parent == folder:
+            break
+        folder = folder.parent
+    return out
+
+
+def _latlon_from_netcdf(path, rows):
+    import numpy as np
+    from netCDF4 import Dataset
+
+    with Dataset(_native_path(path)) as ds:
+        def read(name):
+            var = None
+            for key in (name, name.lower(), name.upper()):
+                if key in ds.variables:
+                    var = ds.variables[key]
+                    break
+            if var is None or len(var.shape) != 2 or var.shape[0] <= rows[-1]:
+                return None
+            return np.asarray(var[rows, :], dtype="float64")
+
+        for a in LAT_NAMES:
+            for b in LON_NAMES:
+                lat = read(a)
+                lon = read(b)
+                if lat is not None and lon is not None and lat.shape == lon.shape:
+                    return lat, lon
+    return None
+
+
+def _latlon_from_h5(target, rows):
+    import h5py
+    import numpy as np
+
+    with h5py.File(target, "r") as fp:
+        def read(name):
+            node = None
+            for key in (name, name.lower(), name.upper()):
+                node = fp.get(key)
+                if node is not None:
+                    break
+            if not isinstance(node, h5py.Dataset) or len(node.shape) != 2 or node.shape[0] <= rows[-1]:
+                return None
+            return np.asarray(node.__getitem__((rows, slice(None))), dtype="float64")
+
+        for a in LAT_NAMES:
+            for b in LON_NAMES:
+                lat = read(a)
+                lon = read(b)
+                if lat is not None and lon is not None and lat.shape == lon.shape:
+                    return lat, lon
+    return None
+
+
+def _sample_rows(rows, step):
+    """抽几十行当控制点，行号落在每个隔点块的中间，便于换算坐标。"""
+    stride = max(step, math.ceil(rows / 96.0 / step) * step)
+    picked = list(range(step // 2, rows, stride))
+    return picked or [0]
+
+
+def _latlon_2d(path, container, shape, step):
+    """找二维经纬度：文件自带的，或同目录配套的 lon_lat.h5。"""
+    rows, _cols = shape
+    picked = _sample_rows(rows, step)
+    got = None
+    if container == "netcdf":
+        got = _latlon_from_netcdf(path, picked)
+    elif container == "hdf5":
+        got = _latlon_from_h5(str(path), picked)
+    if got is None:
+        for cand in _latlon_candidates(path):
+            got = _latlon_from_h5(str(cand), picked)
+            if got is not None:
+                break
+    if got is None:
+        return None
+    stride = picked[1] - picked[0] if len(picked) > 1 else 1
+    return picked, got[0], got[1], stride
+
+
+def _warp_gcps(arr, rr, lat, lon, step):
+    """用二维经纬度当控制点，把数组重采样到 WGS84 经纬度网格。"""
+    import numpy as np
+    from osgeo import gdal, osr
+
+    rows, cols = arr.shape
+    span = max(step, math.ceil(lon.shape[1] / 48.0 / step) * step)
+    cc = list(range(step // 2, lon.shape[1], span))
+    if not cc:
+        return None
+    gcps = []
+    for i, row in enumerate(rr):
+        y = row // step + 0.5
+        if y <= 0 or y > rows:
+            continue
+        for col in cc:
+            x = col // step + 0.5
+            if x <= 0 or x > cols:
+                continue
+            la = lat[i, col]
+            lo = lon[i, col]
+            if not (math.isfinite(la) and math.isfinite(lo)):
+                continue
+            if not (-90 <= la <= 90 and -180 <= lo <= 180):
+                continue
+            gcps.append(gdal.GCP(float(lo), float(la), 0.0, x, y))
+    if len(gcps) < 12:
+        return None
+
+    src = gdal.GetDriverByName("MEM").Create("", cols, rows, 1, gdal.GDT_Float32)
+    # 只给控制点，不给仿射变换：两样都有时 GDAL 会按仿射变换算，
+    # 于是把像元坐标当成经纬度，重采样出来整幅是空的
+    src.SetGCPs(gcps, osr.SRS_WKT_WGS84_LAT_LONG)
+    band = src.GetRasterBand(1)
+    # 源里的 nodata 不能写 NaN：GDAL 重采样时按数值比较，NaN 不等于 NaN，
+    # 于是整幅无效值会被当成有效值参与插值。改用有限哨兵，重采样后再换回 NaN。
+    src_nodata = -9999.0
+    band.SetNoDataValue(src_nodata)
+    band.WriteArray(np.nan_to_num(np.asarray(arr, dtype="float32"), nan=src_nodata))
+
+    west = min(g.GCPX for g in gcps)
+    east = max(g.GCPX for g in gcps)
+    south = min(g.GCPY for g in gcps)
+    north = max(g.GCPY for g in gcps)
+    ow = max(1, min(MAX_SIDE, cols))
+    oh = max(1, min(MAX_SIDE, int(round(ow * (north - south) / max(1e-9, east - west)))))
+    out = gdal.GetDriverByName("MEM").Create("", ow, oh, 1, gdal.GDT_Float32)
+    srs = osr.SpatialReference()
+    srs.ImportFromEPSG(4326)
+    srs.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+    out.SetProjection(srs.ExportToWkt())
+    out.SetGeoTransform((west, (east - west) / ow, 0.0, north, 0.0, -(north - south) / oh))
+    # 目标填充值给一个不可能出现的有限数：给 nan 时 GDAL 有时直接写 0，
+    # 于是外接矩形里落在影像外的部分会变成 0，和真实的 0 ℃ 混在一起看不出破绽
+    sentinel = src_nodata
+    gdal.Warp(out, src, options=gdal.WarpOptions(
+        dstSRS="EPSG:4326", resampleAlg=gdal.GRA_Bilinear, polynomialOrder=2,
+        dstNodata=sentinel))
+    got = out.GetRasterBand(1).ReadAsArray()
+    got[got <= sentinel / 2] = np.nan
+    transform = (west, (east - west) / ow, 0.0, north, 0.0, -(north - south) / oh)
+    src = None
+    out = None
+    return got, transform
+
+
+
+
+def _affine_from_latlon(lat, lon, row_stride=1):
+    """二维经纬度如果是规则网格，直接算出仿射变换；不规则返回 None。
+
+    很多产品（比如 1km 土壤温度）配一份 lon_lat.h5，经纬度是按行列均匀递增的，
+    这种根本不用重采样，直接用数据本身，速度与数值都更靠谱。
+    """
+    import numpy as np
+
+    rows, cols = lat.shape
+    if rows < 4 or cols < 4:
+        return None
+    lat_col = np.asarray(lat[:, 0], dtype="float64")
+    lon_row = np.asarray(lon[0, :], dtype="float64")
+    dlat = np.diff(lat_col)
+    dlon = np.diff(lon_row)
+    if not dlat.size or not dlon.size:
+        return None
+    if not np.allclose(lat, lat_col[:, None], atol=1e-6):
+        return None
+    if not np.allclose(lon, lon_row[None, :], atol=1e-6):
+        return None
+    # 抽到的行本身隔着 row_stride 行，先按"每抽一行"校验，再折算成"每一行"
+    lat_pick = float(np.median(dlat))
+    lon_step = float(np.median(dlon))
+    if lat_pick == 0 or lon_step == 0:
+        return None
+    if np.max(np.abs(dlat - lat_pick)) > abs(lat_pick) * 0.02:
+        return None
+    if np.max(np.abs(dlon - lon_step)) > abs(lon_step) * 0.02:
+        return None
+    lat_step = lat_pick / max(1, int(row_stride))
+    west = float(lon_row[0]) - lon_step / 2.0
+    north = float(lat_col[0]) - lat_step / 2.0
+    return (west, lon_step, 0.0, north, 0.0, lat_step)
+
+def _pick_variable(entries):
+    """没指定变量时挑一个最能代表数据的：优先温度、降水、植被这类量，跳过 QC 与视角。"""
+    bad = ("qc", "quality", "flag", "angle", "angl", "view_time", "viewtime", "lat", "lon", "time")
+    good = ("lst", "temp", "prec", "prcp", "rain", "et", "ndvi", "evi", "lai", "gpp", "npp",
+            "soil", "sm", "value", "data", "tavg", "tmax", "tmin")
+
+    def score(entry):
+        name = str(entry.get("name") or "").lower()
+        rank = 0.0
+        if any(key in name for key in bad):
+            rank -= 10.0
+        if any(key in name for key in good):
+            rank += 5.0
+        if entry.get("units"):
+            rank += 1.0
+        shape = entry.get("shape") or (0, 0)
+        rank += 0.000001 * (shape[-1] * shape[-2])
+        return (rank, entry.get("name") or "")
+
+    return max(entries, key=score)
 
 
 def slice_to_tif(path, var=None, time_index=0):
@@ -455,7 +787,7 @@ def slice_to_tif(path, var=None, time_index=0):
         if entry is None:
             raise MultiDimError(f"文件里没有名为「{var}」的变量")
     else:
-        entry = max(info["variables"], key=lambda v: (v["shape"][-1] * v["shape"][-2], v["name"]))
+        entry = _pick_variable(info["variables"])
 
     frames = max(1, _int(entry.get("time_count"), 1))
     idx = max(0, min(frames - 1, _int(time_index)))
@@ -466,37 +798,60 @@ def slice_to_tif(path, var=None, time_index=0):
     while arr.ndim > 2:
         arr = arr[min(idx, arr.shape[0] - 1)]
 
-    # 找坐标：netCDF 看它自己的变量，HDF5 看同文件里的 lon/lat
+    # 太大就隔点取，屏幕上先看得见
+    step = max(1, math.ceil(max(arr.shape) / MAX_SIDE))
+
+    # 找坐标：一维经纬度（最快） → HDF4 的网格参数 → 二维经纬度（要重采样）
     geo = None
     if info["container"] == "netcdf":
         from netCDF4 import Dataset
 
-        with Dataset(path) as ds:
+        with Dataset(_native_path(path)) as ds:
             geo = _find_axes_netcdf(ds, entry)
     elif info["container"] == "hdf5":
         import h5py
 
         with h5py.File(path, "r") as fp:
             geo = _find_axes_h5(fp, entry)
+    if geo is None and info["container"] == "hdf4":
+        geo = _hdf4_geo(path)
+    if geo is None:
+        side = _latlon_2d(path, info["container"], arr.shape, step)
+        if side is not None:
+            rr, lat, lon, stride = side
+            direct = _affine_from_latlon(lat, lon, stride)
+            if direct is not None:
+                arr = arr[::step, ::step]
+                tx = direct
+                if step > 1:
+                    tx = (tx[0] + tx[1] * (step - 1) / 2.0, tx[1] * step, 0.0,
+                          tx[3] + tx[5] * (step - 1) / 2.0, 0.0, tx[5] * step)
+                geo = {"epsg": 4326, "transform": tx, "kind": "geographic",
+                       "note": "按文件里的二维经纬度定位"}
+            else:
+                warped = _warp_gcps(arr[::step, ::step], rr, lat, lon, step)
+                if warped is not None:
+                    arr, transform = warped
+                    geo = {"epsg": 4326, "transform": transform, "kind": "warped",
+                           "note": "按文件里的二维经纬度重采样到经纬度网格"}
+                    step = 1
     if geo is None:
         height, width = arr.shape
         geo = {"epsg": 3857, "transform": (0.0, 1.0, 0.0, float(height), 0.0, -1.0),
                "kind": "local", "note": "这个变量没有经纬度坐标，先按临时坐标摆放"}
 
-    # 太大就隔点取，屏幕上先看得见
-    step = max(1, math.ceil(max(arr.shape) / MAX_SIDE))
     if step > 1:
         arr = arr[::step, ::step]
         tx = geo["transform"]
         geo["transform"] = (tx[0] + tx[1] * (step - 1) / 2.0, tx[1] * step,
                             0.0, tx[3] + tx[5] * (step - 1) / 2.0, 0.0, tx[5] * step)
 
-    key = cache.key("multidim", str(path), f"{entry['name']}|{idx}|{step}|v1")
+    key = cache.key("multidim", str(path), f"{entry['name']}|{idx}|{step}|v2")
     dest = cache.blob_path("multidim", key, ".tif")
     if dest is None:
         raise MultiDimError("缓存目录写不进去，没法准备这张图")
     if not dest.exists() or dest.stat().st_size == 0:
-        _write_tif(str(dest), arr, geo["transform"], geo["epsg"])
+        _write_tif(str(dest), arr, geo["transform"], geo.get("epsg"), geo.get("wkt"))
 
     height, width = arr.shape
     origin = Path(str(path))
