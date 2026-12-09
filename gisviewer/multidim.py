@@ -325,7 +325,12 @@ def _regular_2d(axis, along_col=True):
 
 
 def _geo_from_axes(lon, lat, shape):
-    """一维 lon/lat（可能反向）→ GeoTIFF 的 geotransform 与 EPSG。"""
+    """一维 lon/lat（可能反向）→ GeoTIFF 的 geotransform 与 EPSG。
+
+    CF 约定里一维坐标值是格子中心；_linear_axis 返回的起点已经是
+    扣掉半步长的边缘。GDAL 的行序是北在上：纬度从南往北排的文件
+    要把数组上下翻过来，经度反向的要把列翻过来（用 flip 键告诉调用方）。
+    """
     if len(lon) != shape[1] or len(lat) != shape[0]:
         return None
     x = _linear_axis(list(lon))
@@ -340,8 +345,14 @@ def _geo_from_axes(lon, lat, shape):
     geographic = (-360 <= lon0 <= 360 and -90 <= lat0 <= 90
                   and abs(dx) <= 10 and abs(dy) <= 10)
     epsg = 4326 if geographic else 3857
-    return {"epsg": epsg, "transform": (lon0, dx, 0.0, lat0, 0.0, dy),
+    flip_x = dx < 0
+    flip_y = dy > 0
+    # lon0/lat0 已是首像元的近侧边缘；反向轴的另一头要跨完整个跨度
+    west = lon0 + dx * shape[1] if flip_x else lon0
+    north = lat0 + dy * shape[0] if flip_y else lat0
+    return {"epsg": epsg, "transform": (west, abs(dx), 0.0, north, 0.0, -abs(dy)),
             "kind": "geographic" if geographic else "local",
+            "flip_x": flip_x, "flip_y": flip_y,
             "note": "" if geographic else "这个变量没有经纬度坐标，先按临时坐标摆放"}
 
 
@@ -464,7 +475,7 @@ def _clean(data, attrs):
     return arr.astype("float32", copy=False)
 
 
-def _write_tif(path, array, transform, epsg=None, wkt=None):
+def _write_tif(path, array, transform, epsg=None, wkt=None, description=None):
     from osgeo import gdal, osr
 
     driver = gdal.GetDriverByName("GTiff")
@@ -481,6 +492,9 @@ def _write_tif(path, array, transform, epsg=None, wkt=None):
         out.SetProjection(srs.ExportToWkt())
     band = out.GetRasterBand(1)
     band.SetNoDataValue(float("nan"))
+    if description:
+        # 写上波段名，点识别弹窗和右栏就都能显出这个变量是哪一帧
+        band.SetDescription(str(description))
     band.WriteArray(array)
     band.FlushCache()
     out.FlushCache()
@@ -813,6 +827,12 @@ def slice_to_tif(path, var=None, time_index=0):
 
         with h5py.File(path, "r") as fp:
             geo = _find_axes_h5(fp, entry)
+    # 一维轴是南→北或东→西排的：数组翻成北在上、西在左，图才不会倒着摆
+    if geo is not None:
+        if geo.pop("flip_x", False):
+            arr = arr[:, ::-1]
+        if geo.pop("flip_y", False):
+            arr = arr[::-1]
     if geo is None and info["container"] == "hdf4":
         geo = _hdf4_geo(path)
     if geo is None:
@@ -822,10 +842,10 @@ def slice_to_tif(path, var=None, time_index=0):
             direct = _affine_from_latlon(lat, lon, stride)
             if direct is not None:
                 arr = arr[::step, ::step]
+                # 降采样后整幅的四至不变：原点不动，像元大小乘上步长
                 tx = direct
                 if step > 1:
-                    tx = (tx[0] + tx[1] * (step - 1) / 2.0, tx[1] * step, 0.0,
-                          tx[3] + tx[5] * (step - 1) / 2.0, 0.0, tx[5] * step)
+                    tx = (tx[0], tx[1] * step, 0.0, tx[3], 0.0, tx[5] * step)
                 geo = {"epsg": 4326, "transform": tx, "kind": "geographic",
                        "note": "按文件里的二维经纬度定位"}
             else:
@@ -843,15 +863,17 @@ def slice_to_tif(path, var=None, time_index=0):
     if step > 1:
         arr = arr[::step, ::step]
         tx = geo["transform"]
-        geo["transform"] = (tx[0] + tx[1] * (step - 1) / 2.0, tx[1] * step,
-                            0.0, tx[3] + tx[5] * (step - 1) / 2.0, 0.0, tx[5] * step)
+        geo["transform"] = (tx[0], tx[1] * step, 0.0, tx[3], 0.0, tx[5] * step)
 
-    key = cache.key("multidim", str(path), f"{entry['name']}|{idx}|{step}|v2")
+    key = cache.key("multidim", str(path), f"{entry['name']}|{idx}|{step}|v3")
     dest = cache.blob_path("multidim", key, ".tif")
     if dest is None:
         raise MultiDimError("缓存目录写不进去，没法准备这张图")
     if not dest.exists() or dest.stat().st_size == 0:
-        _write_tif(str(dest), arr, geo["transform"], geo.get("epsg"), geo.get("wkt"))
+        labels = info.get("times") or []
+        frame = labels[idx].get("label") if idx < len(labels) else None
+        desc = entry["name"] + (" · " + str(frame) if frame else "")
+        _write_tif(str(dest), arr, geo["transform"], geo.get("epsg"), geo.get("wkt"), desc)
 
     height, width = arr.shape
     origin = Path(str(path))

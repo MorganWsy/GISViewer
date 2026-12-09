@@ -658,6 +658,7 @@ function saveRenderPreferences() {
   paintBasemapFields();
   config.ramp = $('cfgRamp').value;
   config.class_count = Number($('cfgClassCount').value);
+  config.legend_dec = $('cfgLegendDec').value === 'auto' ? 'auto' : Number($('cfgLegendDec').value);
   config.nodata_view = $('cfgNodata').value;
   config.raster_default = $('cfgRasterDefault').value;
   config.vector_color = $('cfgVectorColor').value;
@@ -715,7 +716,7 @@ async function applySavedSettings(before) {
 
 async function applySettings() {
   const before = {
-    ramp: config.ramp, k: config.class_count,
+    ramp: config.ramp, k: config.class_count, dec: config.legend_dec,
     nodata: config.nodata_view, def: config.raster_default,
   };
   saveRenderPreferences();
@@ -762,7 +763,7 @@ async function refreshRasterView(before) {
     return;
   }
   if (before.ramp === config.ramp && before.k === config.class_count &&
-      before.nodata === config.nodata_view) return;
+      before.nodata === config.nodata_view && before.dec === config.legend_dec) return;
   if (raster.band === 'rgb') return;   // 合成图不分级，色带和级数对它没有影响
   delete raster.cache[raster.band];
   await selectBand(raster.band, true);

@@ -17,7 +17,7 @@ CHECKS = []
 FAILED = []
 
 
-def check(name, got, want=...):
+def check(name, got: object, want: object = ...) -> None:
     """断言一条；want 省略时表示"真值"。"""
     if want is ...:
         want = True
@@ -52,6 +52,26 @@ def make_netcdf(path):
     block[1] = 290.0
     block[0, 0, 0] = -9999.0
     var[:] = block
+    ds.close()
+
+
+def make_netcdf_southup(path):
+    """纬度从南往北排、经度从东往西排：看切片会不会把图摆反。"""
+    import numpy as np
+    from netCDF4 import Dataset
+
+    ds = Dataset(str(path), "w")
+    ds.createDimension("lat", 40)
+    ds.createDimension("lon", 60)
+    la = ds.createVariable("lat", "f8", ("lat",))
+    la.units = "degrees_north"
+    la[:] = 15 + np.arange(40) * 0.25
+    lo = ds.createVariable("lon", "f8", ("lon",))
+    lo.units = "degrees_east"
+    lo[:] = 120 - np.arange(60) * 0.25
+    var = ds.createVariable("pre", "f4", ("lat", "lon"))
+    # 值里带上行列号，翻转对不对一眼就能对出来
+    var[:] = np.add.outer(np.arange(40) * 1000.0, np.arange(60))
     ds.close()
 
 
@@ -127,6 +147,33 @@ def main():
 
     again = multidim.slice_to_tif(nc, "tas", 1)
     check("同一帧复用缓存文件", again["tif"], got["tif"])
+
+    print("NetCDF（纬度北排、经度西排）")
+    flip_nc = tmp / "flip.nc"
+    make_netcdf_southup(flip_nc)
+    got = multidim.slice_to_tif(flip_nc, "pre")
+    with rasterio.open(got["tif"]) as src:
+        arr = src.read(1)
+        # 四至仍以格心换算到边缘：西=最末列中心减半步，北=最末行中心加半步
+        check("左边界", round(src.bounds.left, 3), 105.125)
+        check("北边界", round(src.bounds.top, 3), 24.875)
+        check("像元 y 为负（北在上）", src.transform.e < 0, True)
+        check("首行取到源最北一行", round(float(arr[0, 0]), 1), 39 * 1000 + 59)
+        check("末行取到源最南一行", round(float(arr[-1, 0]), 1), 59.0)
+    # 降采样后四至不变：原点不动、像元乘步长
+    keep = multidim.MAX_SIDE
+    multidim.MAX_SIDE = 8
+    try:
+        small = multidim.slice_to_tif(flip_nc, "pre")
+        check("降采样后步长", small["step"], 8)
+        with rasterio.open(small["tif"]) as src:
+            check("降采样后左边界不变", round(src.bounds.left, 3), 105.125)
+            check("降采样后北边界不变", round(src.bounds.top, 3), 24.875)
+            check("降采样像元", round(src.transform.a, 3), 2.0)
+            arr2 = src.read(1)
+            check("降采样首行仍是最北一行", round(float(arr2[0, 0]), 1), 39 * 1000 + 59)
+    finally:
+        multidim.MAX_SIDE = keep
 
     print("HDF5")
     info = multidim.describe(h5) or {"container": "", "variables": []}

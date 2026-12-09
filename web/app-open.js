@@ -323,7 +323,9 @@ function needsDeferredMap(data) {
 
 async function inspectPath(path) {
   if (MD_EXT.test(String(path))) {
+    loadTip(true, t('md.slicing', String(path).split(/[\\/]/).pop()));
     const md = await mdSlice(String(path));
+    loadTip(false);
     if (md) {
       pendingMd = md;
       return inspectPlain(md.tif);

@@ -943,11 +943,12 @@ table.chip-table td {
   border-bottom-left-radius: 0;
 }
 .legend-head { display: flex; align-items: center; gap: 4px; }
-/* 色带：图例顶部那条细彩条，点开是一张带预览的清单 */
+/* 色带：标题下单独一行，左端与色块对齐，右端撑满图例容器 */
 .legend-ramp {
-  flex: none;
-  width: 48px;
+  display: block;
+  width: 100%;
   height: 16px;
+  margin: 6px 0 2px;
   padding: 1px;
   border: 1px solid var(--line);
   border-radius: 4px;
@@ -1492,7 +1493,7 @@ table.attr-table .attr-copy svg { width: 13px; height: 13px; }
    界面缩放走的是 html 的 zoom、所有像素等比，所以这个值在任何缩放档位下都成立 */
 .maplibregl-popup-close-button {
   top: 6px;
-  right: 10px;
+  right: 3px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1596,6 +1597,8 @@ table.attr-table .attr-copy svg { width: 13px; height: 13px; }
 /* 字段名一列定宽、值一列占余，两边都对齐；名字放不下就换行，不再挤得忽左忽右 */
 .idp-row { display: grid; grid-template-columns: 92px minmax(0, 1fr); column-gap: 10px; padding: 1px 0; min-width: 0; }
 .idp-k { color: var(--text-dim); overflow-wrap: break-word; word-break: break-word; }
+/* 波段名这类机器生成的名字只占一行，放不下悬停看全名，不折行撒满弹窗 */
+.idp-k.ell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .idp-v { font-family: var(--font-num); text-align: right; overflow-wrap: break-word; word-break: break-all; }
 
 .rail {

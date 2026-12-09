@@ -311,6 +311,7 @@ function fillBasemapSettings() {
 function fillRenderSettings() {
   $('cfgRamp').value = config.ramp || 'viridis';
   $('cfgClassCount').value = String(config.class_count || 5);
+  $('cfgLegendDec').value = config.legend_dec == null ? 'auto' : String(config.legend_dec);
   $('cfgNodata').value = config.nodata_view || 'transparent';
   $('cfgRasterDefault').value = config.raster_default || 'composite';
   if (!/^#[0-9a-fA-F]{6}$/.test(config.vector_color)) config.vector_color = '#d9781f';

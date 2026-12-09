@@ -40,7 +40,7 @@ window.addEventListener('unhandledrejection', (e) => {
 let current = null;
 let config = {
   theme: 'auto', basemap: 'tianditu_img', annotation: false, tianditu_key: '',
-  ramp: 'viridis', class_count: 5, nodata_view: 'transparent', raster_default: 'composite',
+  ramp: 'viridis', class_count: 5, legend_dec: 'auto', nodata_view: 'transparent', raster_default: 'composite',
   vector_color: '#d9781f', max_features: 500, restore_last: false, cache_dir: '', keep_hours: 12,
   ui_font: '', num_font: '', ui_zoom: 100, panel_alpha: 93, unit_lang: 'en',
   key_close: 'Esc', key_fit: 'F', key_find: 'Ctrl+F', draw_limit: 5000, vec_precision: 'auto',
@@ -836,7 +836,8 @@ function crsRows(crs) {
   rows.push.apply(rows, crsParamRows(crs));
   rows.push.apply(rows, crsEllipsoidRows(crs));
   const geog = crsGeogRow(crs);
-  if (geog) rows.push(geog);
+  /* 坐标系本身就是地理坐标系时，地理基准与 EPSG 两行说的是同一个东西，不重复占行 */
+  if (geog && crs.kind !== 'geographic') rows.push(geog);
   if (crs.unit_label) rows.push(['单位', unitText(crs.unit_label)]);
   if (crs.note) rows.push(['说明', crs.note]);
   return rows;
@@ -1072,12 +1073,21 @@ function originRow(d, crs) {
   return ['左上角坐标', lines.join('\n')];
 }
 
-/* 栅格"空间"一节的后半段：范围之后是像元大小、左上角，以及没有地理坐标时的说明 */
+/* 栅格“空间”一节的后半段：范围之后是像元大小、左上角，以及没有地理坐标时的说明 */
+function fmtPixelMeters(v) {
+  return v >= 1000 ? num(v / 1000, 2) + ' km' : num(v, 1) + ' m';
+}
+
 function rasterSpaceRows(d, crs) {
   const rows = extentRows(d.extent, d.extent_wgs84, crs.unit_label);
   if (d.pixel_size_label) {
-    rows.push(['像元大小', unitSwap(d.pixel_size_label) +
-      (d.pixel_size_deg ? '（约 ' + num(d.pixel_size_deg, 6) + '°）' : '')]);
+    /* 投影坐标系的像元给角度、地理坐标系的像元给米，都是把“这一个格子在地面上多大”说全 */
+    let extra = '';
+    if (d.pixel_size_deg) extra = '（约 ' + num(d.pixel_size_deg, 6) + '°）';
+    else if (d.pixel_size_m) {
+      extra = '（约 ' + fmtPixelMeters(d.pixel_size_m.x) + ' × ' + fmtPixelMeters(d.pixel_size_m.y) + '）';
+    }
+    rows.push(['像元大小', unitSwap(d.pixel_size_label) + extra]);
   }
   if (d.origin) rows.push(originRow(d, crs));
   /* 缺哪一样只说在地图区底栏那一句里：信息栏再列一遍，同一件事要在两个地方读，
@@ -1159,7 +1169,7 @@ function railRaster(rail, d) {
 
   if (d.md) {
     rail.sec(t('rail.md'));
-    rail.row(t('rail.mdContainer'), d.md.label || '');
+    rail.row(t('rail.mdContainer'), d.md.label || '', t('tip.mdContainer'));
     rail.row(t('rail.mdVar'), d.md.var || '');
     if ((d.md.time_count || 1) > 1) {
       const when = ((d.md.times || [])[d.md.time] || {}).label || t('md.frame', (d.md.time || 0) + 1);
@@ -1514,6 +1524,10 @@ function renderRail(data, notes) {
 
 let layerItems = [];
 let layerActive = 0;
+/* 图层清单属于哪个文件：setChip 重画卡片时靠它分辨
+   "这次是同一个文件的重画"还是"换了新文件、清单要等 gis:layers 重新报"，
+   免得把刚到的多图层下拉顺手抹掉 */
+let layerPath = '';
 
 function chipBaseName() {
   const d = current && current.data;
@@ -1592,6 +1606,7 @@ function showLayerPop() {
 function applyLayerState(d) {
   layerItems = (d && d.items) || [];
   layerActive = Math.max(0, Number(d && d.active) || 0);
+  layerPath = (current && current.path) || '';
   paintChipTitle();
   hideLayerPop();
   const item = layerItems[layerActive];
@@ -1636,9 +1651,10 @@ function chipRows(d) {
 
 function setChip(d) {
   const chip = $('fileChip');
-  if (!d) { chip.hidden = true; hideLayerPop(); return; }
-  layerItems = [];
-  layerActive = 0;
+  if (!d) { chip.hidden = true; hideLayerPop(); layerItems = []; layerActive = 0; layerPath = ''; return; }
+  /* 同一个文件的重画（补统计、改单位写法）不动图层清单；
+     换了新文件才清空，清单等 gis:layers 事件重新报 */
+  if (((current && current.path) || '') !== layerPath) { layerItems = []; layerActive = 0; }
   const f = d.file || {};
   const rows = chipRows(d);
 
@@ -1742,7 +1758,6 @@ function paintRampControl() {
   if (!show) return;
   $('legendRampBar').style.background = rampGradient(rampInfo(raster.ramp));
   const shown = rampName(raster.ramp);
-  const name = raster.rampAuto ? t('ramp.autoWith', shown) : shown;
   const tip = raster.rampAuto ? t('legend.ramp.auto', shown) : t('legend.ramp.pick', shown);
   btn.setAttribute('data-tip', tip);
   btn.setAttribute('aria-label', tip);
@@ -2363,9 +2378,12 @@ function renderLegend(res) {
     legendBlank('三波段合成没有分级图例，切到单个波段可看');
     return;
   }
-  // 分级界值跟着信息栏换算，与直方图横轴同一套数
+  // 分级界值跟着信息栏换算，与直方图横轴同一套数；
+  // 设置页里可以定死统一小数位，定死了就不再自动猜
   const phys = physOfBand(res.band);
-  const digits = physDigits(phys);
+  const forced = config.legend_dec != null && config.legend_dec !== 'auto'
+    ? Number(config.legend_dec) : null;
+  const digits = forced == null ? physDigits(phys) : forced;
   const at = (v) => physVal(phys, v);
   if (res.discrete) {
     const table = res.discrete;
@@ -2373,7 +2391,8 @@ function renderLegend(res) {
     (table.colors || []).forEach((color, i) => {
       const v = table.edges[i] === undefined ? i : table.edges[i];
       body.appendChild(legendRow(color, phys && phys.on
-        ? num(at(v), digits) : String(Math.round(v))));
+        ? num(at(v), digits)
+        : forced == null ? String(Math.round(v)) : num(v, digits)));
     });
     paintRampControl();
     syncMapHeight();

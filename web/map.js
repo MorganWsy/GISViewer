@@ -1707,13 +1707,20 @@
       const body = el2('div', 'idp-body');
       box.appendChild(head('图层：' + (data.label || '栅格')));
       body.appendChild(row('行列号',
-        g.inside ? '行 ' + g.row + ' · 列 ' + g.col : '落在数据范围外'));
+        g.inside ? (g.row + ', ' + g.col) : '落在数据范围外'));
       (g.bands || []).forEach((b) => {
         /* 引擎给的是换算了缩放系数的物理值，单位一并缀上；
            没换算的（系数为 1）也照样带单位，来源文件写了就显示 */
-        const text = b.nodata ? 'NoData'
-          : fmtValue(b.value) + (b.unit ? ' ' + b.unit : '');
-        body.appendChild(row(b.description || ('波段' + b.index), text));
+        let text = fmtValue(b.value);
+        if (b.nodata) text = 'NoData';
+        else if (b.unit) text += ' ' + b.unit;
+        /* 波段名用文件里自己写的（多维切片写的是变量名）；长了就省略，悬停能看全 */
+        const bn = String(b.description || ('波段' + b.index));
+        const r = row(bn, text);
+        const k = r.firstChild;
+        k.classList.add('ell');
+        k.title = bn;
+        body.appendChild(r);
       });
       box.appendChild(body);
       return widen(box, body, body.childElementCount);

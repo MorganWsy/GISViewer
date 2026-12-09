@@ -1,9 +1,16 @@
 """栅格元数据。压缩信息只在 dataset 级的 IMAGE_STRUCTURE 域里，不在波段级。"""
 
-from . import bootstrap
-from . import labels
-from .crs import bounds_to_wgs84, describe, extent_warning, ring_to_wgs84, transform_points
-from .formats import CLASS_DEFAULT, RAMP_META, RAMPS, RAMP_DEFAULT
+import math
+
+from . import bootstrap, labels
+from .crs import (
+    bounds_to_wgs84,
+    describe,
+    extent_warning,
+    ring_to_wgs84,
+    transform_points,
+)
+from .formats import CLASS_DEFAULT, RAMP_DEFAULT, RAMP_META, RAMPS
 
 gdal = bootstrap.gdal
 osr = bootstrap.osr
@@ -34,6 +41,28 @@ _RAMP_BY_NAME = (
     (("soil", "土壤"), "earth"),
     (("population", "人口"), "inferno"),
 )
+
+
+def _pixel_size_meters(info):
+    """地理坐标系的像元也补一份米制尺寸，免得读者自己心算 0.01° 是多远。
+
+    一度经线与纬线在地面上不一般长，按影像中心纬度各算各的。
+    """
+    e = info["extent"]
+    px = info.get("pixel_size") or {}
+    pxx = px.get("x")
+    pxy = px.get("y")
+    top = e.get("top")
+    bottom = e.get("bottom")
+    if not pxx or not pxy or top is None or bottom is None:
+        return
+    lat_c = math.radians((top + bottom) / 2.0)
+    m_lat = 111132.92 - 559.82 * math.cos(2 * lat_c) + 1.175 * math.cos(4 * lat_c)
+    m_lon = 111412.84 * math.cos(lat_c) - 93.5 * math.cos(3 * lat_c)
+    info["pixel_size_m"] = {
+        "x": _number(abs(pxx) * m_lon, 1),
+        "y": _number(abs(pxy) * m_lat, 1),
+    }
 
 
 def _is_integer(dtype):
@@ -465,6 +494,8 @@ def inspect(target, real_path=None, file_size=None):
         info["pixel_size_label"] = f"{px['x']:g} × {px['y']:g}{gap}{unit}".strip()
         if info["crs"]["kind"] == "projected" and px["x"]:
             info["pixel_size_deg"] = _number(px["x"] / 111319.49, 8)
+        if info["crs"]["kind"] == "geographic":
+            _pixel_size_meters(info)
         if wkt:
             e = info["extent"]
             box = bounds_to_wgs84(wkt, e["left"], e["bottom"], e["right"], e["top"], densify=16)
