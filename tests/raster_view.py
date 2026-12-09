@@ -81,16 +81,39 @@ def main() -> int:
     cw, ch = png_size(cls)
     check("分级图同样按视野出图", max(cw, ch) == 1024, f"{cw}x{ch}")
 
-    # 地理坐标数据走的是另一条分支：没有重投影，贴图框必须用被数据边界截过的框，
-    # 不然超出数据的那一侧会被拉伸着铺过去
+    # 地理坐标数据：跨度大（这里整幅 1.5°）必须转墨卡托再铺，
+    # 否则四个角点线性插值会在中高纬把影像拉偏，和底图对不上
     geo = ROOT / "tests" / "fixtures" / "big_sparse.tif"
     if geo.exists():
+        import math
         gw, gs, ge, gn = server.raster_grid(geo, [1], 512)[1]
-        gview = [ge - (ge - gw) * 0.1, gs + (gn - gs) * 0.2,
-                 ge + (ge - gw) * 0.3, gs + (gn - gs) * 0.4]
-        _ga, gcover = server.raster_grid(geo, [1], 512, bbox=gview)
-        check("经纬度数据越界时贴图框被截到数据边界", gcover[2] <= ge + 1e-9,
-              f"cover.right={gcover[2]:.4f} <= data.right={ge:.4f}")
+        garr, _gcover = server.raster_grid(geo, [1], 512)
+        gh_gw = garr[0].shape[0] / garr[0].shape[1]
+        def my(lat: float) -> float:
+            return math.log(math.tan(math.pi / 4 + math.radians(lat) / 2))
+        merc = (my(gn) - my(gs)) / math.radians(ge - gw)
+        check("经纬度整幅转墨卡托，长宽比按墨卡托算",
+              abs(gh_gw - merc) / merc < 0.02,
+              f"{gh_gw:.4f} ≈ {merc:.4f}（按经纬度会是 {(gn - gs) / (ge - gw):.4f}）")
+        check("经纬度整幅转墨卡托后中部有有效像元", int(garr[0].count()) > 0,
+              f"{int(garr[0].count())}/{garr[0].size}")
+
+        # 大跨度视野只越出一部分：转墨卡托后越界侧靠 NoData 留白，返回框保持请求框
+        far_geo = [ge - (ge - gw) * 0.05, gs, ge + (ge - gw) * 0.3, gs + (gn - gs) * 0.5]
+        fg_arr, fg_cover = server.raster_grid(geo, [1], 512, bbox=far_geo)
+        check("大跨度越界视野返回框仍是请求框",
+              all(abs(a - b) < 1e-6 for a, b in zip(far_geo, fg_cover, strict=True)),
+              str([round(v, 4) for v in fg_cover]))
+        fmask = fg_arr[0].mask[:, -1] if fg_arr[0].mask.ndim == 2 else fg_arr[0].mask
+        check("大跨度越界那一列是空像元", bool(fmask.all()),
+              f"{int(fmask.sum())}/{fmask.size}")
+
+        # 小跨度（≤0.1°）仍走直铺分支：没有重投影，贴图框必须用被数据边界截过的框，
+        # 不然超出数据的那一侧会被拉伸着铺过去
+        sm = [ge - 0.06, gs + 0.02, ge + 0.02, gs + 0.08]
+        _sma, sm_cover = server.raster_grid(geo, [1], 512, bbox=sm)
+        check("小跨度越界时贴图框被截到数据边界", sm_cover[2] <= ge + 1e-9,
+              f"cover.right={sm_cover[2]:.4f} <= data.right={ge:.4f}")
 
     # 视野贴图的内存缓存：同一块视野再要一次不该重算，超大图不硬塞进内存
     cache.init(Path(tempfile.mkdtemp(prefix="tulan-view-cache-")))

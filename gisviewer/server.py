@@ -724,13 +724,18 @@ def raster_grid(target, indexes, max_side=512, resampling="bilinear", bbox=None,
 
         read_kw = {"window": window} if window is not None else {}
 
-        if geographic:
-            # 地理坐标分支没有重投影这一步，读回来的数组就是窗口本身；
+        is_geo = crs is not None and crs.is_geographic
+        if geographic and (not is_geo or (top - bottom) <= 0.1):
+            # 跨度小的经纬度图（≤0.1°）直接铺：这点偏差换算到地面不足几米，
+            # 贴图的线性插值和底图已经分不出来，省一步重投影。
             # 窗口可能被数据边界截过，所以贴图范围要用截过的框，不能用原视野框，
             # 否则超出数据的那一侧会被拉伸着铺过去
             cover = [left, bottom, right, top] if crs is not None else box
             return [src.read(i, out_shape=(small_h, small_w), masked=True, **read_kw)
                     for i in want], cover
+        # 剩下的地理坐标图（跨度大，如全国范围的数据）改走下面的墨卡托网格：
+        # 地图是把一张图线性铺在四个角点围成的墨卡托四边形里，
+        # 经纬度直铺会在中高纬把影像中间整体拉偏上百公里，和底图对不上
 
         # 目标网格按 Web 墨卡托算，不按经纬度：地图那边是把一张图线性铺在四角点
         # 围成的墨卡托矩形里，转到经纬度会在中高纬被拉偏，影像和底图还是对不上
