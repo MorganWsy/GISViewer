@@ -1086,13 +1086,8 @@ function wireSettingsPanel() {
   // 浮层卡片没有关闭按钮：点卡片任意处即关（自动到点收走的逻辑在 showErrToast 里）
   $('errToast').addEventListener('click', hideErrToast);
   wireCloseAsk();
-  
-/* 设置页每项标签挂提示图标：只挂一次，图标里说的话见 SETTING_TIPS */
-
-  mountSettingTips();
 }
 
-/* 设置页里的缓存位置、目录选择与清空 */
 function wireCacheSettings() {
   $('cacheClearBtn').addEventListener('click', () => {
     const where = cacheDirShown || '缓存目录';
@@ -1242,22 +1237,57 @@ function wireToolTips() {
 }
 
 /* 设置页的说明图标、置顶同步、体检入口 */
+/* 设置页每一项说明图标的文案：图标在各设置项的 HTML 里，这里只查词典填字。
+   换语言时整表重填；几何精度、金字塔询问两颗带当前状态，由各自的 paint* 现写，不进这张表 */
+const SET_TIP_KEYS = {
+  tipBasemap: 'set.tip.basemap',
+  tipAnnotation: 'set.tip.annotation',
+  tipKey: 'set.tip.key',
+  tipRamp: 'set.tip.ramp',
+  tipClassCount: 'set.tip.classCount',
+  tipLegendDec: 'set.tip.legendDec',
+  tipNodata: 'set.tip.nodata',
+  tipRasterDefault: 'set.tip.rasterDefault',
+  tipVectorColor: 'set.tip.vectorColor',
+  tipDrawLimit: 'set.tip.drawLimit',
+  tipMaxFeatures: 'set.tip.maxFeatures',
+  tipLang: 'set.tip.lang',
+  tipTheme: 'set.tip.theme',
+  tipFontUi: 'set.tip.fontUi',
+  tipFontNum: 'set.tip.fontNum',
+  tipUnitLang: 'set.tip.unitLang',
+  tipZoom: 'set.tip.zoom',
+  tipAlpha: 'set.tip.alpha',
+  tipToastSec: 'set.tip.toastSec',
+  tipCtxMenu: 'set.tip.ctxMenu',
+  tipOpenDir: 'set.tip.openDir',
+  tipRestore: 'set.tip.restore',
+  tipRecentMax: 'set.tip.recentMax',
+  tipCache: 'set.tip.copies',
+  tipKeepHours: 'set.tip.keepHours',
+  tipCachePath: 'set.tip.cache',
+  tipAutoStart: 'set.tip.autoStart',
+  tipTopMost: 'set.tip.topmost',
+  tipPyrAsk: 'set.tip.pyrAsk',
+  tipDeskLnk: 'set.tip.deskLnk',
+  tipCloseAct: 'set.tip.closeAct',
+  tipCloseAsk: 'set.tip.closeAsk',
+  tipUpdFreq: 'set.tip.updFreq',
+  tipHotkey: 'set.tip.hotkey',
+  tipHotkey2: 'set.tip.hotkey2',
+};
+
 function wireSettingTips() {
-  /* 设置页里那几颗说明图标：正文都是常驻的，不随数据变。
-     几何精度那颗的文案由 paintVecPrecHint 现写，这里只补图标 */
-  const cfgTips = {
-    tipTopMost: '开启后窗口始终显示在其他程序之上：切到大纲、表格或其他软件时不会被盖住。'
-      + '顶栏最小化按钮左边那枚置顶按钮和这里同一个开关，两边同步。',
-    tipPyrAsk: '打开大影像时，如果原文件还没有金字塔，会先问一次要不要建。'
-      + '选过「以后不再询问」之后开关会自动关闭，在这里重新打开即可恢复询问。'
-      + '金字塔只是缓存里的显示副本，原文件不会被改动。',
+  const fillTipIcons = () => {
+    Object.keys(SET_TIP_KEYS).forEach((id) => {
+      const ico = $(id);
+      if (!ico) return;
+      ico.setAttribute('data-tip', t(SET_TIP_KEYS[id]));
+      setSVG(ico, HINT_ICO);
+    });
   };
-  Object.keys(cfgTips).forEach((id) => {
-    const ico = $(id);
-    if (!ico) return;
-    ico.setAttribute('data-tip', cfgTips[id]);
-    setSVG(ico, HINT_ICO);
-  });
+  fillTipIcons();
+  window.addEventListener('tulan:lang', fillTipIcons);
   const tipPrec = $('tipVecPrecision');
   if (tipPrec) setSVG(tipPrec, HINT_ICO);
   paintVecPrecHint();
@@ -1339,7 +1369,7 @@ function wireSettingInputs() {
   $('cfgLang').addEventListener('change', () => {
     setLang($('cfgLang').value);
     // 右栏、色带条、图例里是被代码写出来的字，重画一遍才跟着换
-    if (typeof renderRail === 'function' && typeof current !== 'undefined' && current.data) {
+    if (typeof renderRail === 'function' && current && current.data) {
       renderRail(current.data, false);
     }
     if (typeof paintRampControl === 'function') paintRampControl();

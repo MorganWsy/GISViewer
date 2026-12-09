@@ -2276,6 +2276,7 @@ table.rail-table tr.wide .warn, table.rail-table tr.wide .err { margin-top: 0; }
 
 /* 设置项标签后面的提示图标：沿用右栏那枚圆形叹号，挨着标签排 */
 .field label .tip-ico { margin-left: 5px; vertical-align: -2px; }
+.key-table td .tip-ico { margin-left: 5px; vertical-align: -2px; }
 .field label .tip-ico svg { width: 13px; height: 13px; }
 
 /* 设置页里所有控件同高同圆角：下拉、输入框、按钮排在一起时边线才对得上 */

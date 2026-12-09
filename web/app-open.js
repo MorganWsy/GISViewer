@@ -323,7 +323,8 @@ function needsDeferredMap(data) {
 
 async function inspectPath(path) {
   if (MD_EXT.test(String(path))) {
-    loadTip(true, t('md.slicing', String(path).split(/[\\/]/).pop()));
+    /* 切帧在后台进行，用户只关心“图层在加载”，不必把容器格式、切帧这些步骤搬出来 */
+    loadTip(true, t('md.slicing'));
     const md = await mdSlice(String(path));
     loadTip(false);
     if (md) {
@@ -802,46 +803,6 @@ function rememberLast(path, data) {
   }).catch(() => { /* 记不上不影响看文件 */ });
 }
 
-/* ---------- 设置页的提示图标：每一项标签后面那枚圆形叹号 ---------- */
-
-/* 按控件 id 挂提示；一两句话把"这是什么、调了会怎样"说清楚。
-   这些内容原来是各设置项下面的小字说明，统一改挂在气泡里，措辞从简、从正式 */
-const SETTING_TIPS = {
-  cfgBasemap: '地图底层使用的地图服务\n**天地图影像**、**天地图矢量**需要 **天地图密钥**\n**Esri 影像**、**OpenStreetMap**、**高德影像**都不要密钥\n选 **无底图** 时背景为纯色',
-  cfgAnnotation: '在**底图**上叠地名、路名等**注记**\n**天地图**两种底图自带注记层，可单独开关\n**Esri 影像**本身没有注记，勾选后叠天地图的，要 **天地图密钥**\n**OpenStreetMap** 瓦片自带注记、**高德**是 GCJ-02 基准，这两项不显示本条',
-  cfgKey: '**天地图密钥**只保存在本机配置里\n到天地图开放平台申请"浏览器端"类型\n软件以本机网页方式运行，与授权域名无关',
-  cfgRamp: '单色分级显示影像时用的颜色系列\n由低值到高值依次取色\n下拉选项就是实际配色',
-  cfgClassCount: '分级上色把数值范围分成几档\n档数越多层次越细\n过密时画面容易显得破碎',
-  cfgNodata: '数值等于 NoData 的像元怎么画\n透出**底图**、涂黑或涂白\n只影响显示，不动源文件',
-  cfgRasterDefault: '打开多波段文件的默认显示方式\n取前三个波段合成彩色画面\n或取第一个波段做单色分级',
-  cfgVectorColor: '矢量要素的填充、描边与数据范围框用的颜色\n只影响显示',
-  cfgDrawLimit: '视野里一次最多画多少个要素\n调大能看到更多细节\n移动、缩放后每次重画会更慢\n超过上限会弹提示，动一下地图继续加载',
-  cfgMaxFeatures: '**属性表** 向下滚动时每次续读的行数\n调大单次读得多，大图层上滚动更重',
-  cfgFontUi: '界面文字用的字体\n列表里只有本机已安装的字体',
-  cfgFontNum: '数字、坐标与表格内容用的字体\n可以和 **界面字体** 分开设',
-  cfgUnitLang: '量算结果与坐标读数用哪种单位写法\n符号（m、km）或中文（米、千米）',
-  cfgZoom: '只缩放界面文字与面板\n地图画布不参与缩放\n所以不影响坐标取点的精度',
-  cfgAlpha: '浮在地图上的面板的不透明度\n顶栏与右侧信息栏始终不透明',
-  cfgToastSec: '错误与提示浮层停留多久自动收起\n定位、整列复制这类进行中的提示不会中途消失\n点一下浮层可以立即关掉',
-  cfgOpenDir: '点 **打开文件**、**打开文件夹** 时从哪个目录起步\n留空就用上次打开文件所在的位置\n也可以点 **选择…** 固定一个目录',
-  cachePath: '打开过的文件的元数据、直方图、缩略图与矢量索引都放在这里\n点右侧按钮可以换到别的盘；换过之后旧缓存会被清理\n清空缓存只影响下次读取的速度，不动源文件',
-  cfgCloseAct: '点窗口右上角关闭按钮时的行为\n驻留托盘：任务栏不再保留按钮，可从托盘或快捷键唤回\n直接退出：进程结束',
-  cfgCloseAsk: '勾选后每次点关闭都先问一句：驻留托盘还是直接退出\n不勾选就按上面选的行为直接执行',
-  cfgAutoStart: '开机后自动启动并驻留托盘\n不弹窗口，任务栏也不显示按钮\n通过托盘图标或快捷键唤出',
-  cfgDeskLnk: '在桌面放一个"图览"快捷方式',
-  cfgUpdFreq: '检查新版本的频率\n检查时只访问发布页一次\n其余时间不联网',
-  cfgRestore: '启动时自动打开上次查看的文件',
-  cfgRecentMax: '顶栏路径框点开时 **最近打开** 最多显示几条\n记录池最多留 20 条，调小不用重新攒',
-  cfgCache: '从别处拖进来的文件会先复制一份到这里供读取\n软件退出后自动删除\n读取结果的缓存在 **缓存位置** 那一栏，不是这个目录',
-  cfgKeepHours: '软件异常退出时临时副本保留多久\n超过后自动清理',
-};
-
-/* 标签上没有 for 的两处快捷键，按标签文字挂提示 */
-const SETTING_LABEL_TIPS = {
-  '唤出快捷键': '在任何程序中按下都能把窗口唤到前台\n点按钮后按下新的组合键即可修改',
-  '选中即开快捷键': '在资源管理器或桌面上选中文件后按下，直接在图览中打开\n空格单独按下被系统占用，要搭配修饰键',
-};
-
 /* ---------- 设置卡片：按住标题条拖动 ---------- */
 
 /* 拖的是卡片本身，不是软件窗口。卡片 620 宽、七成屏高，把顶栏和地图都盖住，
@@ -893,26 +854,6 @@ function wireSetDrag() {
   };
   head.addEventListener('pointerup', end);
   head.addEventListener('pointercancel', end);
-}
-
-function mountSettingTips() {
-  const root = $('settings');
-  if (!root) return;
-  const put = (lab, tip) => {
-    if (!lab || !tip || lab.querySelector('.tip-ico')) return;
-    const i = el('i', 'tip-ico');
-    i.setAttribute('data-tip', tip);
-    setSVG(i, HINT_ICO);
-    lab.appendChild(i);
-  };
-  Object.keys(SETTING_TIPS).forEach((id) => {
-    /* 控件不是可标注元素时（两态开关那样的 div），标签用 <id>Lab 认领 */
-    put(root.querySelector('label[for="' + id + '"]') || document.getElementById(id + 'Lab'),
-      SETTING_TIPS[id]);
-  });
-  root.querySelectorAll('.field > label, .field.inline > label').forEach((lab) => {
-    put(lab, SETTING_LABEL_TIPS[lab.textContent.trim()]);
-  });
 }
 
 /* ---------- 最近打开：路径框一点就出来，选一条直接重开 ---------- */

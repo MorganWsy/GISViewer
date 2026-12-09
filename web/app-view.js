@@ -842,6 +842,42 @@ function crsRows(crs) {
   if (crs.note) rows.push(['说明', crs.note]);
   return rows;
 }
+/* 地理坐标系按范围推荐投影：范围中心算带号，跨多带或覆盖全国时推 Albers。
+   只是选坐标系的参考，不动文件本身；源坐标系已是投影时不推 */
+function projRecRows(crs, extentWgs84) {
+  if (!extentWgs84 || (crs || {}).kind !== 'geographic') return [];
+  const w = extentWgs84[0], s = extentWgs84[1], e = extentWgs84[2], n = extentWgs84[3];
+  if (![w, s, e, n].every(isFinite)) return [];
+  const lon = (w + e) / 2, lat = (s + n) / 2;
+  const hitsChina = e >= 73 && w <= 136 && n >= 15 && s <= 54;
+  if (!hitsChina && (e - w > 40 || n - s > 40)) return [];
+  const name = String(crs.name || crs.label || '');
+  const cgcsSource = /CGCS.?2000|4490/i.test(name);
+  const wgsSource = /WGS.?84/i.test(name);
+  const zone3 = Math.round(lon / 3);
+  const zone6 = Math.floor(lon / 6) + 1;
+  const utm = Math.floor((lon + 180) / 6) + 1;
+  const gk3 = (z) => t('rail.projGk3', z, 4488 + z);
+  const gk6 = (z) => t('rail.projGk6', z, 4478 + z);
+  const utmLine = (z) =>
+    t('rail.projUtm', z + (lat >= 0 ? 'N' : 'S'), (lat >= 0 ? 32600 : 32700) + z);
+  const lines = [];
+  if (hitsChina && (e - w > 12 || n - s > 8)) {
+    lines.push(t('rail.projAlbers'));
+    if (zone3 >= 25 && zone3 <= 45) lines.push(gk3(zone3));
+  } else if ((cgcsSource || hitsChina) && !wgsSource) {
+    if (zone3 >= 25 && zone3 <= 45) lines.push(gk3(zone3));
+    if (zone6 >= 13 && zone6 <= 23) lines.push(gk6(zone6));
+    if (!lines.length) lines.push(utmLine(utm));
+  } else {
+    lines.push(utmLine(utm));
+  }
+  if (!lines.length) return [];
+  return [[t('rail.projRec'),
+    lines.map((line, i) => '\u2460\u2461\u2462\u2463'[i] + line).join('\n'),
+    t('tip.projRec')]];
+}
+
 
 /* 单位写法跟着设置走：默认英文符号，想读中文的在设置里换 */
 const UNIT_ZH = {
@@ -1164,6 +1200,7 @@ function railRaster(rail, d) {
     rail.node(variableTable(d));
     rail.sec('坐标');
     rail.many(crsRows(crs));
+    rail.many(projRecRows(crs, d.extent_wgs84));
     return;
   }
 
@@ -1187,6 +1224,7 @@ function railRaster(rail, d) {
 
   rail.sec('坐标');
   rail.many(crsRows(crs));
+  rail.many(projRecRows(crs, d.extent_wgs84));
 
   /* 统计是整层的数，波段是它的细分：先看数再看逐波段的属性 */
   rail.sec('统计');
@@ -1244,6 +1282,7 @@ function railVector(rail, d) {
 
   rail.sec('坐标');
   rail.many(crsRows(primary.crs || {}));
+  rail.many(projRecRows(primary.crs || {}, primary.extent_wgs84));
 
   if (layers.length > 1) {
     rail.sec('图层');
