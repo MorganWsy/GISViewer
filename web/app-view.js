@@ -842,39 +842,83 @@ function crsRows(crs) {
   if (crs.note) rows.push(['说明', crs.note]);
   return rows;
 }
-/* 地理坐标系按范围推荐投影：范围中心算带号，跨多带或覆盖全国时推 Albers。
-   只是选坐标系的参考，不动文件本身；源坐标系已是投影时不推 */
-function projRecRows(crs, extentWgs84) {
-  if (!extentWgs84 || (crs || {}).kind !== 'geographic') return [];
-  const w = extentWgs84[0], s = extentWgs84[1], e = extentWgs84[2], n = extentWgs84[3];
-  if (![w, s, e, n].every(isFinite)) return [];
+/* 每条两行：第一行 ArcGIS Pro 写法，第二行中文名与编码 */
+function projNameLine(nameKey, cnKey) {
+  const args = [].slice.call(arguments, 2);
+  return t(nameKey, ...args) + '\n\u2002' + t(cnKey, ...args);
+}
+function gk3Line(z) {
+  if (z < 25 || z > 45) return null;
+  return projNameLine('rail.projGk3N', 'rail.projGk3', z, 4488 + z);
+}
+function gk6Line(z) {
+  if (z < 13 || z > 23) return null;
+  return projNameLine('rail.projGk6N', 'rail.projGk6', z, 4478 + z);
+}
+function utmLine(lon, lat) {
+  const z = Math.floor((lon + 180) / 6) + 1;
+  return projNameLine('rail.projUtmN', 'rail.projUtm',
+    z + (lat >= 0 ? 'N' : 'S'), (lat >= 0 ? 32600 : 32700) + z);
+}
+/* 范围碰到中国陆域吗（大致经纬框） */
+function extentHitsChina(w, s, e, n) {
+  return e >= 73 && w <= 136 && n >= 15 && s <= 54;
+}
+/* 数据源是 CGCS2000 还是 WGS84：投影坐标系看它脚下的地理基准，
+   地理坐标系直接看自己的名字；认不出来时按 WGS84 对待。
+   CGCS2000 的 EPSG:4490 官方名是 China Geodetic Coordinate System 2000 */
+function projDatum(crs) {
+  const datum = String(((crs || {}).geographic_crs || {}).name ||
+    (crs || {}).name || (crs || {}).label || '');
+  if (/CGCS.?2000|China Geodetic Coordinate System|\b4490\b/i.test(datum)) {
+    return 'cgcs2000';
+  }
+  return 'wgs84';
+}
+
+/* 按范围挑投影坐标系：范围中心算带号，跨多带或覆盖全国时推 Albers，
+   全球数据推 Web 墨卡托。只是选坐标系的参考，不动文件本身；
+   源坐标系已是投影时照样列：数据里存的投影不一定适合它的范围 */
+function projPick(crs, w, s, e, n) {
   const lon = (w + e) / 2, lat = (s + n) / 2;
-  const hitsChina = e >= 73 && w <= 136 && n >= 15 && s <= 54;
-  if (!hitsChina && (e - w > 40 || n - s > 40)) return [];
-  const name = String(crs.name || crs.label || '');
-  const cgcsSource = /CGCS.?2000|4490/i.test(name);
-  const wgsSource = /WGS.?84/i.test(name);
+  /* 全球或接近全球：分带投影套不上，Web 墨卡托与底图一致，罗宾森适合全球版面 */
+  if (e - w >= 100 || n - s >= 60) {
+    return [projNameLine('rail.projMercN', 'rail.projMerc'),
+      projNameLine('rail.projRobinsonN', 'rail.projRobinson')];
+  }
   const zone3 = Math.round(lon / 3);
   const zone6 = Math.floor(lon / 6) + 1;
-  const utm = Math.floor((lon + 180) / 6) + 1;
-  const gk3 = (z) => t('rail.projGk3', z, 4488 + z);
-  const gk6 = (z) => t('rail.projGk6', z, 4478 + z);
-  const utmLine = (z) =>
-    t('rail.projUtm', z + (lat >= 0 ? 'N' : 'S'), (lat >= 0 ? 32600 : 32700) + z);
-  const lines = [];
-  if (hitsChina && (e - w > 12 || n - s > 8)) {
-    lines.push(t('rail.projAlbers'));
-    if (zone3 >= 25 && zone3 <= 45) lines.push(gk3(zone3));
-  } else if ((cgcsSource || hitsChina) && !wgsSource) {
-    if (zone3 >= 25 && zone3 <= 45) lines.push(gk3(zone3));
-    if (zone6 >= 13 && zone6 <= 23) lines.push(gk6(zone6));
-    if (!lines.length) lines.push(utmLine(utm));
-  } else {
-    lines.push(utmLine(utm));
+  if (extentHitsChina(w, s, e, n) && (e - w > 12 || n - s > 8)) {
+    /* 跨多带或覆盖全国：不分带的 Albers 打底，附一条中心带 */
+    const picks = [projNameLine('rail.projAlbersN', 'rail.projAlbers')];
+    if (gk3Line(zone3)) picks.push(gk3Line(zone3));
+    return picks;
   }
+  if (projDatum(crs) === 'cgcs2000') {
+    const picks = [gk3Line(zone3), gk6Line(zone6)].filter(Boolean);
+    return picks.length ? picks : [utmLine(lon, lat)];
+  }
+  if (extentHitsChina(w, s, e, n)) {
+    /* 境内 WGS84 数据：主要用 UTM，带一份 CGCS2000 分带作备选 */
+    const picks = [utmLine(lon, lat)];
+    if (gk3Line(zone3)) picks.push(gk3Line(zone3));
+    return picks;
+  }
+  /* 境外：范围小用 UTM，跨多带给一张能看的 */
+  if (e - w <= 40) return [utmLine(lon, lat)];
+  return [projNameLine('rail.projMercN', 'rail.projMerc')];
+}
+
+/* 信息栏的推荐投影行：值是按优先级排的投影列表，两行一条 */
+function projRecRows(crs, extentWgs84) {
+  if (!extentWgs84) return [];
+  const w = extentWgs84[0], s = extentWgs84[1], e = extentWgs84[2], n = extentWgs84[3];
+  if (![w, s, e, n].every(isFinite)) return [];
+  const lines = projPick(crs, w, s, e, n);
   if (!lines.length) return [];
   return [[t('rail.projRec'),
-    lines.map((line, i) => '\u2460\u2461\u2462\u2463'[i] + line).join('\n'),
+    // 序号用纯数字：圈号①这类字形在不同字体下形状不一，数字在所有字体里都一致
+    lines.map((line, i) => (i + 1) + '. ' + line).join('\n'),
     t('tip.projRec')]];
 }
 

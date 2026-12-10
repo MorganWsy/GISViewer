@@ -223,6 +223,24 @@ def main(argv=None):
         need(status == 200 and ctype.startswith("image/png"), f"不是 PNG：{ctype}")
         need(body[:8] == b"\x89PNG\r\n\x1a\n", "PNG 头不对")
 
+    @check("thumbnail 不认旧版本的缓存条目")
+    def _(cli):
+        # 出图算法在 0.18 内改过（经纬度大图改走墨卡托网格），但缓存键没变，
+        # 旧图躺在缓存里会被一直命中，初始视野整体偏移、放大才对得上。
+        # 出图键因此带了 imgv2 版本号；这里按旧格式种一个假条目，
+        # 确认接口不读它：谁把版本号弄丢，这个用例就会拿到种下去的东西。
+        os.environ["GISVIEWER_DATA_DIR"] = tmp   # 和服务端同一个缓存根
+        if str(ROOT) not in sys.path:
+            sys.path.insert(0, str(ROOT))       # 脚本方式跑时 sys.path 只有 tests/
+        from gisviewer import cache as cachemod
+
+        old = cachemod.key("thumb", str(tif), "bands=1;max=512")
+        need(old, "旧格式的缓存键算不出来")
+        cachemod.save_blob("thumb", old, b"stale-not-a-png")
+        status, body, ctype = cli.get("/api/thumbnail", path=str(tif), bands=1)
+        need(status == 200 and ctype.startswith("image/png"), f"不是 PNG：{ctype}")
+        need(body[:8] == b"\x89PNG\r\n\x1a\n", "拿到了旧键缓存：imgv2 版本号没把旧图隔开")
+
     @check("identify 点选（栅格）")
     def _(cli):
         # 用经纬度范围的中心（投影坐标范围是米，不能直接当经纬度用）

@@ -1483,8 +1483,11 @@ class Handler(BaseHTTPRequestHandler):
             if edges and len(edges) >= 3 and len(colors) == len(edges) - 1:
                 band_index = int((query.get("band") or ["1"])[0])
                 fill = view_prefs()["nodata"]
+                # imgv2 是出图缓存的版本号。经纬度大图由直铺改成墨卡托网格后，旧图还躺在
+                # 缓存里，键不变就会一直命中旧图，整幅图整体偏北、放大才对得上。
+                # 以后改出图算法时把这个版本号往上加一位。
                 label = (f"class;band={band_index};edges={','.join(str(e) for e in edges)};"
-                         f"colors={','.join(colors)};fill={fill};max={max_side}")
+                         f"colors={','.join(colors)};fill={fill};max={max_side};imgv2")
                 k = cache.key("thumb", path, label) if cacheable else None
                 png = cache.load_blob("thumb", k)
                 hit = png is not None
@@ -1502,11 +1505,11 @@ class Handler(BaseHTTPRequestHandler):
                     cache.save_blob("thumb", k, png)
             else:
                 band_count = int((query.get("bands") or ["1"])[0])
-                k = cache.key("thumb", path, f"bands={band_count};max={max_side}") if cacheable else None
+                k = cache.key("thumb", path, f"bands={band_count};max={max_side};imgv2") if cacheable else None
                 png = cache.load_blob("thumb", k)
                 hit = png is not None
                 if png is None and bbox is not None:
-                    vk = cache.key("view", path, f"bands={band_count};max={max_side};bbox="
+                    vk = cache.key("view", path, f"bands={band_count};max={max_side};imgv2;bbox="
                                    + _bbox_label(bbox))
                     png = cache.load_view_png(vk, disk=view_disk)
                     hit = png is not None
